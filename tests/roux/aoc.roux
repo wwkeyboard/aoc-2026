@@ -1,0 +1,20 @@
+;; Helpers for the kinds of input Advent of Code hands you.
+
+;; grid turns text into a map from [row col] to a one-character string
+(def g (grid "#.\n.#"))
+(check (get g [0 0]) "#")
+(check (get g [0 1]) ".")
+(check (get g [1 1]) "#")
+(check (count g) 4)
+(check (grid-size g) [2 2])
+(check (grid->str g) "#.\n.#")
+(check (grid->str {[0 0] "#" [1 2] "#"}) "#..\n..#")
+
+;; neighbours are [row col] pairs: up, right, down, left (then diagonals)
+(check (neighbors4 [1 1]) [[0 1] [1 2] [2 1] [1 0]])
+(check (count (neighbors8 [0 0])) 8)
+(check (contains? (set (neighbors8 [0 0])) [-1 -1]) true)
+
+;; finding cells
+(check (sort (keys (filter-vals #(= % "#") g))) [[0 0] [1 1]])
+(check (find-key #(= % ".") {[0 1] "." [5 5] "#"}) [0 1])

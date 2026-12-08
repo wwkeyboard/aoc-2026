@@ -1,0 +1,399 @@
+;;;; prelude.roux: the part of Roux that is written in Roux.
+;;;;
+;;;; The Rust core only knows a handful of special forms: quote, quasiquote,
+;;;; if, do, def, fn, let, loop, defmacro and try. Everything in this file is
+;;;; built on top of those, mostly as macros: functions that run before your
+;;;; code does, take code in (as lists), and hand back new code.
+;;;;
+;;;; Ways to explore it:
+;;;;   (macroexpand '(when x (println "hi")))   ; what does a macro turn into?
+;;;;   (doc when)                               ; what is it for?
+;;;;
+;;;; Reading a quasiquote template:
+;;;;   `(if ~test ~then)   the backquote starts a template
+;;;;   ~x                  drops in the value of x
+;;;;   ~@xs                splices in the items of the list xs
+;;;;   (gensym)            makes a fresh, unclashable name for a temporary
+
+;;; ---------------------------------------------------------------------------
+;;; defn: the first macro, so the rest of the file can use it.
+;;; ---------------------------------------------------------------------------
+
+(defmacro defn
+  "(defn name doc? [params] body...)
+  Define a named function. Shorthand for (def name (fn name [params] body...))."
+  [name & more]
+  (if (string? (first more))
+    `(def ~name ~(first more) (fn ~name ~@(rest more)))
+    `(def ~name (fn ~name ~@more))))
+
+(defmacro defn-
+  "(defn- name [params] body...)
+  The same as defn. (Clojure uses it for private functions; Roux has no privacy.)"
+  [name & more]
+  `(defn ~name ~@more))
+
+;;; ---------------------------------------------------------------------------
+;;; and / or: why some things can't be functions.
+;;;
+;;; A function's arguments are all evaluated before it runs. `or` must stop at
+;;; the first truthy value without evaluating the rest, so it has to be a macro.
+;;;
+;;; The gensym matters. If the template used a plain name like `v`, then
+;;; (let [v 5] (or false v)) would expand to (let [v false] (if v v v)) and
+;;; return false instead of 5: the macro's `v` would capture yours. That bug is
+;;; called *variable capture*; gensym avoids it by making a name nobody else has.
+;;; ---------------------------------------------------------------------------
+
+(defmacro and
+  "(and & exprs)
+  The first falsy value, or the last value if all are truthy. Stops early."
+  [& xs]
+  (if (empty? xs)
+    true
+    (if (empty? (rest xs))
+      (first xs)
+      (let [v (gensym "and")]
+        `(let [~v ~(first xs)]
+           (if ~v (and ~@(rest xs)) ~v))))))
+
+(defmacro or
+  "(or & exprs)
+  The first truthy value, or the last value if none are. Stops early."
+  [& xs]
+  (if (empty? xs)
+    nil
+    (if (empty? (rest xs))
+      (first xs)
+      (let [v (gensym "or")]
+        `(let [~v ~(first xs)]
+           (if ~v ~v (or ~@(rest xs))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Conditionals
+;;; ---------------------------------------------------------------------------
+
+(defmacro when
+  "(when test body...)
+  If test is truthy, evaluate body and return the last value; otherwise nil."
+  [test & body]
+  `(if ~test (do ~@body)))
+
+(defmacro when-not
+  "(when-not test body...)
+  If test is falsy, evaluate body; otherwise nil."
+  [test & body]
+  `(if ~test nil (do ~@body)))
+
+(defmacro if-not
+  "(if-not test then else?)
+  (if (not test) then else)."
+  [test then & else]
+  `(if ~test ~(first else) ~then))
+
+(defmacro cond
+  "(cond test expr test expr ... :else expr)
+  The expr after the first truthy test. :else is just a keyword, which is always truthy."
+  [& clauses]
+  (when (seq clauses)
+    (when (< (count clauses) 2)
+      (throw "cond needs pairs: (cond test expr ... :else expr)"))
+    `(if ~(first clauses)
+       ~(second clauses)
+       (cond ~@(drop 2 clauses)))))
+
+(defn case-clauses*
+  "Helper for the case macro: builds the chain of ifs."
+  [v clauses]
+  (cond
+    (empty? clauses) nil
+    (= 1 (count clauses)) (first clauses)
+    :else (let [[test expr & more] clauses
+                matches (if (list? test)
+                          `(contains? '~(set test) ~v)
+                          `(= ~v '~test))]
+            `(if ~matches ~expr ~(case-clauses* v more)))))
+
+(defmacro case
+  "(case x value expr value expr ... default?)
+  The expr whose value equals x. Values are written literally (not evaluated);
+  a list of values like (1 2 3) matches any of them. The optional last expr is the default."
+  [x & clauses]
+  (let [v (gensym "case")]
+    `(let [~v ~x]
+       ~(case-clauses* v clauses))))
+
+(defmacro if-let
+  "(if-let [name expr] then else?)
+  If expr is truthy, bind it to name and evaluate then; otherwise else."
+  [bindings then & else]
+  (let [[pattern expr] bindings
+        v (gensym "if-let")]
+    `(let [~v ~expr]
+       (if ~v
+         (let [~pattern ~v] ~then)
+         ~(first else)))))
+
+(defmacro when-let
+  "(when-let [name expr] body...)
+  If expr is truthy, bind it to name and evaluate body."
+  [bindings & body]
+  `(if-let ~bindings (do ~@body)))
+
+;;; ---------------------------------------------------------------------------
+;;; Threading: Elixir's |> is a macro too. These rewrite a pipeline into
+;;; nested calls before it ever runs.
+;;;   (-> x (f 1) g)     becomes (g (f x 1))     ; x goes in as the first argument
+;;;   (->> x (f 1) g)    becomes (g (f 1 x))     ; x goes in as the last argument
+;;; ---------------------------------------------------------------------------
+
+(defmacro ->
+  "(-> x & forms)
+  Thread x through the forms as the first argument of each."
+  [x & forms]
+  (reduce (fn [acc form]
+            (if (list? form)
+              `(~(first form) ~acc ~@(rest form))
+              `(~form ~acc)))
+          x
+          forms))
+
+(defmacro ->>
+  "(->> x & forms)
+  Thread x through the forms as the last argument of each."
+  [x & forms]
+  (reduce (fn [acc form]
+            (if (list? form)
+              `(~@form ~acc)
+              `(~form ~acc)))
+          x
+          forms))
+
+(defmacro as->
+  "(as-> expr name & forms)
+  Bind name to expr, then to each form's result in turn: (as-> 5 x (* x 2) (- 20 x)) is 10."
+  [expr name & forms]
+  `(let [~name ~expr
+         ~@(mapcat (fn [f] [name f]) forms)]
+     ~name))
+
+(defmacro some->
+  "(some-> x & forms)
+  Like ->, but stops and returns nil as soon as a step gives nil."
+  [x & forms]
+  (if (empty? forms)
+    x
+    (let [v (gensym "some")]
+      `(let [~v ~x]
+         (if (nil? ~v)
+           nil
+           (some-> (-> ~v ~(first forms)) ~@(rest forms)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Loops and comprehensions
+;;; ---------------------------------------------------------------------------
+
+(defn for*
+  "Helper for the for macro: turns each binding into a mapcat."
+  [bindings body]
+  (if (empty? bindings)
+    `[~body]
+    (let [[k v & more] bindings]
+      (cond
+        (= k :when) `(if ~v ~(for* more body) [])
+        (= k :let) `(let ~v ~(for* more body))
+        :else `(mapcat (fn [~k] ~(for* more body)) ~v)))))
+
+(defmacro for
+  "(for [x xs y ys :when test :let [z ...]] body)
+  A vector of body's value for every combination of the bindings.
+  :when skips combinations; :let binds extra names."
+  [bindings & body]
+  (for* (vec bindings) `(do ~@body)))
+
+(defmacro doseq
+  "(doseq [x xs ...] body...)
+  Like for, but for side effects (printing, swap!); returns nil."
+  [bindings & body]
+  `(do (for ~bindings ~@body) nil))
+
+(defmacro dotimes
+  "(dotimes [i n] body...)
+  Evaluate body with i bound to 0, 1, ... n-1. Returns nil."
+  [bindings & body]
+  (let [[i n] bindings
+        limit (gensym "limit")]
+    `(let [~limit ~n]
+       (loop [~i 0]
+         (when (< ~i ~limit)
+           ~@body
+           (recur (inc ~i)))))))
+
+(defmacro while
+  "(while test body...)
+  Repeat body while test is truthy. Useful with atoms."
+  [test & body]
+  `(loop []
+     (when ~test
+       ~@body
+       (recur))))
+
+(defmacro comment
+  "(comment & forms)
+  Ignore the forms and return nil. Handy for keeping REPL experiments in a file."
+  [& forms]
+  nil)
+
+;;; ---------------------------------------------------------------------------
+;;; Tools that need to see your code, not just its value. In Rust, dbg! and
+;;; assert! are macros for the same reason: they print the source.
+;;; ---------------------------------------------------------------------------
+
+(defmacro check
+  "(check actual expected)
+  Compare a value with what you expect and print a ✓ or ✗ with the code.
+  `roux run` and `roux test` count the failures."
+  [actual expected]
+  `(check* '~actual ~actual ~expected))
+
+(defmacro dbg
+  "(dbg expr)
+  Print the expression, its location and its value (to stderr); return the value."
+  [form]
+  `(dbg* '~form ~form))
+
+(defmacro time
+  "(time expr)
+  Evaluate expr, print how long it took, and return its value."
+  [form]
+  (let [start (gensym "start")
+        v (gensym "v")]
+    `(let [~start (now-ms)
+           ~v ~form]
+       (println (str "elapsed: " (/ (round (* 100 (- (now-ms) ~start))) 100.0) " ms"))
+       ~v)))
+
+(defmacro assert
+  "(assert test message?)
+  Throw an error if test is falsy."
+  [test & message]
+  `(when-not ~test
+     (throw ~(if (seq message)
+               (first message)
+               (str "assertion failed: " (pr-str test))))))
+
+(defmacro doc
+  "(doc name)
+  Print the documentation for a function or macro: (doc map)."
+  [name]
+  `(print-doc '~name))
+
+(defmacro defmemo
+  "(defmemo name [params] body...)
+  Like defn, but remembers the answer for every argument list it has seen.
+  Recursive calls go through the memo too, which makes many dynamic-programming problems fast."
+  [name & more]
+  (if (string? (first more))
+    `(def ~name ~(first more) (memoize (fn ~@(rest more))))
+    `(def ~name (memoize (fn ~@more)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Functions about functions
+;;; ---------------------------------------------------------------------------
+
+(defn identity "(identity x)\nReturns x." [x] x)
+
+(defn constantly
+  "(constantly x)
+  A function that ignores its arguments and returns x."
+  [x]
+  (fn [& _] x))
+
+(defn comp
+  "(comp f g ...)
+  A function that applies the functions right to left: ((comp f g) x) is (f (g x))."
+  [& fs]
+  (if (empty? fs)
+    identity
+    (let [fs (reverse fs)]
+      (fn [& args]
+        (reduce (fn [acc f] (f acc))
+                (apply (first fs) args)
+                (rest fs))))))
+
+(defn partial
+  "(partial f & args)
+  f with its first arguments filled in: ((partial + 10) 1) is 11."
+  [f & bound]
+  (fn [& args] (apply f (concat bound args))))
+
+(defn complement
+  "(complement f)
+  A function returning the opposite truth value of f."
+  [f]
+  (fn [& args] (not (apply f args))))
+
+(defn juxt
+  "(juxt f g ...)
+  A function returning a vector of each function's result: ((juxt first last) xs)."
+  [& fs]
+  (fn [& args] (map (fn [f] (apply f args)) fs)))
+
+(defn fnil
+  "(fnil f default)
+  f, but a nil first argument is replaced by default. (update m k (fnil inc 0)) counts from 0."
+  [f default]
+  (fn [x & args] (apply f (if (nil? x) default x) args)))
+
+;;; ---------------------------------------------------------------------------
+;;; Collections
+;;; ---------------------------------------------------------------------------
+
+(def mapv map)
+(def filterv filter)
+
+(defn sum "(sum coll)\nAdd up the numbers in coll." [coll] (reduce + 0 coll))
+(defn product "(product coll)\nMultiply the numbers in coll." [coll] (reduce * 1 coll))
+
+(defn get-in
+  "(get-in m keys) (get-in m keys default)
+  Look up a path of keys: (get-in m [:a :b]) is (get (get m :a) :b)."
+  ([m ks] (get-in m ks nil))
+  ([m ks default]
+   (let [v (reduce get m ks)]
+     (if (nil? v) default v))))
+
+(defn assoc-in
+  "(assoc-in m [k & ks] v)
+  Set a value at a path of keys, creating maps as needed."
+  [m [k & ks] v]
+  (if ks
+    (assoc m k (assoc-in (get m k) ks v))
+    (assoc m k v)))
+
+(defn update-in
+  "(update-in m [k & ks] f & args)
+  Update the value at a path of keys with f."
+  [m [k & ks] f & args]
+  (if ks
+    (assoc m k (apply update-in (get m k) ks f args))
+    (assoc m k (apply f (get m k) args))))
+
+(defn filter-vals
+  "(filter-vals pred m)
+  The entries of map m whose value satisfies pred."
+  [pred m]
+  (into {} (filter (fn [[_ v]] (pred v)) m)))
+
+(defn find-key
+  "(find-key pred m)
+  A key of m whose value satisfies pred, or nil. (Maps have no order, so if
+  several match you get one of them.)"
+  [pred m]
+  (some (fn [[k v]] (when (pred v) k)) m))
+
+(defn print-grid
+  "(print-grid g)
+  Print a grid (a map from [row col] to characters)."
+  [g]
+  (println (grid->str g)))

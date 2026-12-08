@@ -1,0 +1,18 @@
+[package]
+name = "roux"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+imbl = "7.0.2"
+regex = "1.13.2"
+rustyline = "19.0.0"
+smallvec = { version = "1.16.6", features = ["union", "const_generics"] }
+
+# Debug builds are used by `cargo test`; a little optimisation makes the
+# interpreter much faster and its stack frames smaller.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

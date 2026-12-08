@@ -1,0 +1,67 @@
+;; Strings, regexes and reading text. Roux has no character type: a
+;; character is a one-character string, and \a is shorthand for "a".
+
+(check (str "a" 1 :k nil) "a1:k")
+(check (str) "")
+(check (str [1 "a"]) "[1 \"a\"]")
+(check (subs "hello" 1) "ello")
+(check (subs "hello" 1 3) "el")
+(check (split "a,b,,c" ",") ["a" "b" "" "c"])
+(check (split "a  b c" #"\s+") ["a" "b" "c"])
+(check (split "ab" "") ["a" "b"])
+(check (split-lines "a\nb\r\nc\n") ["a" "b" "c"])
+(check (split-blocks "a\nb\n\nc\n") ["a\nb" "c"])
+(check (trim "  hi \n") "hi")
+(check (triml "  hi ") "hi ")
+(check (trimr "  hi ") "  hi")
+(check (upper-case "ab") "AB")
+(check (lower-case "AB") "ab")
+(check (starts-with? "hello" "he") true)
+(check (ends-with? "hello" "lo") true)
+(check (includes? "hello" "ell") true)
+(check (replace "a-b-c" "-" "+") "a+b+c")
+(check (replace "a1b22" #"\d+" "#") "a#b#")
+(check (join ["a" "b"]) "ab")
+(check (join ", " [1 2 3]) "1, 2, 3")
+(check (blank? "  ") true)
+(check (index-of "hello" "l") 2)
+(check (index-of "hello" "z") nil)
+(check (char-code "a") 97)
+(check (char 98) "b")
+(check (parse-int "-42") -42)
+(check (parse-int " 7 ") 7)
+(check (parse-int "ff" 16) 255)
+(check (parse-float "1.5") 1.5)
+
+;; ints pulls every integer out of a string. A minus sign only counts when
+;; it isn't between two digits, so ranges like 2-4 come out as 2 and 4.
+(check (ints "move 3 from 1 to -2") [3 1 -2])
+(check (ints "2-4,6-8") [2 4 6 8])
+(check (ints "x=-3, y=+5") [-3 5])
+
+;; regexes
+(check (re-find #"\d+" "ab12cd34") "12")
+(check (re-find #"(\w)(\d)" "a1") ["a1" "a" "1"])
+(check (re-find #"z" "abc") nil)
+(check (re-seq #"\d+" "a1b22") ["1" "22"])
+(check (re-seq #"(\w)=(\d)" "a=1 b=2") [["a=1" "a" "1"] ["b=2" "b" "2"]])
+(check (re-matches #"\d+" "123") "123")
+(check (re-matches #"\d+" "123a") nil)
+(check (re-find (re-pattern "a+") "baaa") "aaa")
+
+;; strings are sequences of one-character strings
+(check (reverse "abc") ["c" "b" "a"])
+(check (apply str (reverse "abc")) "cba")
+(check (map identity "ab") ["a" "b"])
+(check (frequencies "aab") {"a" 2 "b" 1})
+(check \a "a")
+(check (= (first "#.") \#) true)
+
+;; converting between strings and other things
+(check (pr-str [1 "a"]) "[1 \"a\"]")
+(check (keyword "abc") :abc)
+(check (name :abc) "abc")
+(check (symbol "x") 'x)
+(check (read-string "(+ 1 2)") '(+ 1 2))
+(check (eval (read-string "(+ 1 2)")) 3)
+(check (slurp "tests/fixtures/hello.txt") "hello\nworld\n")

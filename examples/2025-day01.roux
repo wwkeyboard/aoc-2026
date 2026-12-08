@@ -1,0 +1,32 @@
+;; 2025 day 1, part 1, translated from the Rust version you wrote last year
+;; (~/code/rust/aoc-2025-rust/src/days/day01.rs), to show what Roux looks like.
+;;
+;; A dial starts at 50. Each line turns it left (L) or right (R) by some
+;; amount; count how many turns leave it pointing at 0.
+
+(def example "L68
+L30
+R48
+L5
+R60
+L55
+L1
+L99
+R14
+L82")
+
+(defn turn
+  "\"L68\" -> -68, \"R48\" -> 48"
+  [line]
+  (let [n (parse-int (subs line 1))]
+    (if (starts-with? line "L") (- n) n)))
+
+(defn part1 [input]
+  (->> (split-lines input)
+       (map turn)
+       (reductions (fn [pos t] (mod (+ pos t) 100)) 50)
+       (filter zero?)
+       count))
+
+(check (map turn ["L68" "R48"]) [-68 48])
+(check (part1 example) 3)

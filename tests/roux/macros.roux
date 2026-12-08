@@ -1,0 +1,71 @@
+;; The macros in prelude.roux. Each one is ordinary Roux code that writes
+;; code; `macroexpand` shows what they turn into.
+
+(defn add [a b] (+ a b))
+(check (add 1 2) 3)
+(defn add-one "adds one" [x] (inc x))
+(check (add-one 1) 2)
+(defn multi ([x] x) ([x y] (+ x y)))
+(check (multi 1 2) 3)
+
+(check (when true 1 2) 2)
+(check (when false 1) nil)
+(check (when-not false 1) 1)
+(check (if-not false 1 2) 1)
+(check (cond false 1 nil 2 :else 3) 3)
+(check (cond false 1) nil)
+(check (case 2 1 :one 2 :two :other) :two)
+(check (case 9 1 :one :other) :other)
+(check (case 9 1 :one) nil)
+(check (case "b" ("a" "b") :ab :other) :ab)
+(check (if-let [x (first [5])] x :none) 5)
+(check (if-let [x (first [])] x :none) :none)
+(check (when-let [x 3] (inc x)) 4)
+
+;; threading
+(check (-> 1 inc (* 10)) 20)
+(check (->> [1 2 3] (map inc) (filter even?)) [2 4])
+(check (as-> 5 x (* x 2) (- 20 x)) 10)
+(check (some-> {:a 1} :a inc) 2)
+(check (some-> {:a 1} :b inc) nil)
+
+;; comprehensions and loops
+(check (for [x [1 2] y [:a :b]] [x y]) [[1 :a] [1 :b] [2 :a] [2 :b]])
+(check (for [x (range 6) :when (even? x)] x) [0 2 4])
+(check (for [x [1 2] :let [y (* x 10)]] y) [10 20])
+(check (for [[k v] {:a 1}] v) [1])
+(def seen (atom []))
+(doseq [x [1 2]] (swap! seen conj x))
+(check @seen [1 2])
+(def total (atom 0))
+(dotimes [i 4] (swap! total + i))
+(check @total 6)
+(def n (atom 0))
+(while (< @n 5) (swap! n inc))
+(check @n 5)
+(check (comment (/ 1 0)) nil)
+
+;; defmemo: recursion that remembers its answers
+(defmemo fib [n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(check (fib 90) 2880067194370816120)
+
+;; dbg and time print and pass the value through
+(check (dbg (+ 1 2)) 3)
+(check (time (+ 1 2)) 3)
+
+;; Roux's `or` uses gensym, so its temporary name can't capture yours
+(check (let [v 5] (or false v)) 5)
+
+;; macroexpansion is just a function from lists to lists
+(check (macroexpand '(when x y)) '(if x (do y)))
+(check (macroexpand-1 '(->> xs (map f))) '(map f xs))
+(check (macroexpand-1 '(-> x (f 1))) '(f x 1))
+
+;; writing your own macro
+(defmacro unless [test & body]
+  `(if ~test nil (do ~@body)))
+(check (unless false :ran) :ran)
+(check (unless true :ran) nil)
+
+;; assert throws when its test is false
+(check (try (assert (= 1 2)) (catch e :failed)) :failed)
